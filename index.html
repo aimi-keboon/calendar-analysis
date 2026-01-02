@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>Calendar Time Analysis</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, sans-serif;
+      background: #0b0f14;
+      color: #e5e7eb;
+    }
+
+    header {
+      padding: 18px;
+      border-bottom: 1px solid #1f2937;
+    }
+
+    main {
+      max-width: 1200px;
+      margin: auto;
+      padding: 20px;
+    }
+
+    .card {
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 20px;
+    }
+
+    .controls {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    input {
+      padding: 8px;
+      background: #020617;
+      border: 1px solid #374151;
+      border-radius: 8px;
+      color: #e5e7eb;
+      width: 100%;
+    }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .kpi {
+      background: #020617;
+      border: 1px solid #1f2937;
+      border-radius: 12px;
+      padding: 12px;
+      position: relative;
+    }
+
+    .kpi .title {
+      font-size: 13px;
+      color: #9ca3af;
+    }
+
+    .kpi .value {
+      font-size: 22px;
+      font-weight: 600;
+    }
+
+    .kpi button {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: none;
+      border: none;
+      color: #6b7280;
+      cursor: pointer;
+    }
+
+    .kpi button:hover {
+      color: #ef4444;
+    }
+
+    .kpi input {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 6px;
+    }
+
+    .chart-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 8px 0;
+    }
+
+    .label {
+      width: 220px;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bar {
+      flex: 1;
+      height: 18px;
+      background: #020617;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+    }
+
+    .seg {
+      height: 100%;
+    }
+
+    .value {
+      width: 60px;
+      font-size: 12px;
+      text-align: right;
+      color: #9ca3af;
+    }
+
+    .scroll {
+      max-height: 420px;
+      overflow-y: auto;
+    }
+
+    .pie-wrap {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .legend div {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      margin: 4px 0;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .tooltip {
+      position: fixed;
+      background: #020617;
+      border: 1px solid #374151;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      pointer-events: none;
+      display: none;
+      z-index: 999;
+    }
+
+    .small {
+      font-size: 12px;
+      color: #9ca3af;
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>Calendar Time Analysis</h1>
+    <div class="small">Inline label + color • delete • search • no backend</div>
+  </header>
+
+  <main>
+    <div class="card">
+      <div class="controls">
+        <input type="file" id="fileInput" accept=".ics">
+        <input type="text" id="searchInput" placeholder="Search calendar titles">
+        <input type="date" id="fromDate">
+        <input type="date" id="toDate">
+      </div>
+    </div>
+
+    <div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <h3 style="margin:0">Summary</h3>
+    <button
+      onclick="resetAllGroups()"
+      style="
+        background:#020617;
+        border:1px solid #374151;
+        border-radius:8px;
+        padding:6px 10px;
+        color:#9ca3af;
+        cursor:pointer;
+      ">
+      Reset all
+    </button>
+  </div>
+  <div class="kpis" id="kpis"></div>
+</div>
+
+
+    <div class="card">
+      <h3>Time Distribution (%)</h3>
+      <div class="pie-wrap">
+        <svg id="pie" viewBox="0 0 100 100" width="220" height="220"></svg>
+        <div id="legend" class="legend"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Hours</h3>
+      <div id="bars"></div>
+    </div>
+
+    <div class="card">
+      <h3>Daily Timeline</h3>
+      <div class="scroll" id="daily"></div>
+    </div>
+  </main>
+
+  <div class="tooltip" id="tooltip"></div>
+
+  <script>
+    let RAW_EVENTS = [];
+    let EVENTS = [];
+
+    // Hide by ORIGINAL title keys
+    const HIDDEN = new Set(JSON.parse(localStorage.getItem("HIDDEN") || "[]"));
+
+    // Meta is keyed by ORIGINAL title keys
+    const META = JSON.parse(localStorage.getItem("META") || "{}");
+
+    const COLORS = [
+      "#60a5fa", "#34d399", "#fbbf24", "#f472b6", "#a78bfa",
+      "#22d3ee", "#fb7185", "#c084fc", "#4ade80", "#facc15"
+    ];
+    const AUTO_COLORS = {};
+
+    function autoColor(key) {
+      if (!AUTO_COLORS[key]) {
+        AUTO_COLORS[key] = COLORS[Object.keys(AUTO_COLORS).length % COLORS.length];
+      }
+      return AUTO_COLORS[key];
+    }
+
+    function saveMeta() {
+      localStorage.setItem("META", JSON.stringify(META));
+    }
+
+    function saveHidden() {
+      localStorage.setItem("HIDDEN", JSON.stringify([...HIDDEN]));
+    }
+
+    function getLabel(originalTitle) {
+      return META[originalTitle]?.label || originalTitle;
+    }
+
+    // For a grouped label, pick a stable color:
+    // - if any contributing original title has explicit META color, use the first found
+    // - else autoColor(label)
+    function getGroupColor(label, sources) {
+      for (const t of sources) {
+        const c = META[t]?.color;
+        if (c) return c;
+      }
+      return autoColor(label);
+    }
+
+    /* ================= ICS PARSER ================= */
+    function parseICS(text) {
+      const lines = text.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
+      const events = [];
+      let e = null;
+
+      for (const l of lines) {
+        if (l === "BEGIN:VEVENT") { e = { exdates: [] }; continue; }
+        if (l === "END:VEVENT") { if (e.start && e.end) events.push(e); e = null; continue; }
+        if (!e) continue;
+
+        if (l.startsWith("SUMMARY")) e.title = l.slice(l.indexOf(":") + 1).trim();
+        if (l.startsWith("DTSTART")) e.start = parseDate(l);
+        if (l.startsWith("DTEND")) e.end = parseDate(l);
+        if (l.startsWith("RRULE:")) e.rrule = l.slice(6);
+
+        if (l.startsWith("EXDATE")) {
+          l.slice(l.indexOf(":") + 1).split(",")
+            .forEach(d => e.exdates.push(parseDate("DTSTART:" + d)));
+        }
+        if (l.startsWith("STATUS:CANCELLED")) e.cancelled = true;
+        if (l.startsWith("RECURRENCE-ID")) e.recurrenceId = parseDate(l);
+      }
+      return events;
+    }
+
+    function parseDate(l) {
+      const v = l.slice(l.indexOf(":") + 1);
+      if (l.includes("VALUE=DATE"))
+        return new Date(v.slice(0, 4), v.slice(4, 6) - 1, v.slice(6, 8));
+      const utc = v.endsWith("Z");
+      const t = utc ? v.slice(0, -1) : v;
+      return utc
+        ? new Date(Date.UTC(
+          t.slice(0, 4), t.slice(4, 6) - 1, t.slice(6, 8),
+          t.slice(9, 11), t.slice(11, 13)
+        ))
+        : new Date(
+          t.slice(0, 4), t.slice(4, 6) - 1, t.slice(6, 8),
+          t.slice(9, 11), t.slice(11, 13)
+        );
+    }
+
+    /* ================= RRULE EXPANSION =================
+      NOTE: Your expander is a simplified "BYDAY weekly-ish" expander.
+      (Not a full RFC RRULE engine.) Kept as-is, just cleaned edge cases a bit.
+    */
+    function expandEvents(raw, from, to) {
+      const out = [];
+      const dayMap = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+
+      raw.forEach(e => {
+        if (e.cancelled || e.recurrenceId) return;
+
+        if (!e.rrule) {
+          if ((!from || e.end > from) && (!to || e.start < to))
+            out.push(e);
+          return;
+        }
+
+        const byDay =
+          e.rrule.match(/BYDAY=([^;]+)/)?.[1]
+            ?.split(",")
+            .map(d => dayMap[d]) || [];
+
+        const untilMatch = e.rrule.match(/UNTIL=([0-9TZ]+)/);
+        const rruleUntil = untilMatch ? parseDate("DTSTART:" + untilMatch[1]) : null;
+
+        const effectiveEnd = new Date(Math.min(
+          to?.getTime?.() ?? Infinity,
+          rruleUntil?.getTime?.() ?? Infinity
+        ));
+
+        // Start from the later of: event start date OR from date
+        const startDate = new Date(Math.max(e.start.getTime(), from.getTime()));
+        startDate.setHours(0, 0, 0, 0);
+
+        const duration = e.end - e.start;
+        let cur = new Date(startDate);
+
+        while (cur <= effectiveEnd) {
+          if (byDay.length === 0 || byDay.includes(cur.getDay())) {
+            const start = new Date(
+              cur.getFullYear(), cur.getMonth(), cur.getDate(),
+              e.start.getHours(), e.start.getMinutes()
+            );
+
+            // Exdates compare on the same day (date-only)
+            if (e.exdates.some(d => d.toDateString() === start.toDateString())) {
+              cur.setDate(cur.getDate() + 1);
+              continue;
+            }
+
+            const end = new Date(start.getTime() + duration);
+
+            if (end > from && start < to) {
+              out.push({ title: e.title, start, end });
+            }
+          }
+          cur.setDate(cur.getDate() + 1);
+        }
+      });
+
+      return out;
+    }
+
+    /* ================= AGGREGATE (FIXED: GROUP BY LABEL) ================= */
+    function aggregate(events, from, to, search) {
+      // totals[label] = hours
+      const totals = {};
+      // groups[label] = Set(originalTitle)
+      const groups = {};
+      // days[YYYY-MM-DD][label] = hours
+      const days = {};
+
+      for (const e of events) {
+        const originalTitle = (e.title || "(no title)").trim();
+
+        // Respect delete/hide
+        if (HIDDEN.has(originalTitle)) continue;
+
+        // Search should match ORIGINAL calendar title (as your placeholder says)
+        if (search && !originalTitle.toLowerCase().includes(search)) continue;
+
+        if (from && e.end <= from) continue;
+        if (to && e.start >= to) continue;
+
+        const h = (e.end - e.start) / 36e5;
+        if (h <= 0) continue;
+
+        const label = getLabel(originalTitle);
+
+        totals[label] = (totals[label] || 0) + h;
+
+        groups[label] ||= new Set();
+        groups[label].add(originalTitle);
+
+        const d = new Date(
+          e.start.getFullYear(),
+          e.start.getMonth(),
+          e.start.getDate()
+        ).toISOString().slice(0, 10);
+
+        days[d] ||= {};
+        days[d][label] = (days[d][label] || 0) + h;
+      }
+
+      return { totals, days, groups };
+    }
+    function resetAllGroups() {
+  if (!confirm("Reset ALL groups and restore original titles?")) return;
+
+  for (const t in META) {
+    delete META[t].label;
+    if (Object.keys(META[t]).length === 0) {
+      delete META[t];
+    }
+  }
+
+  saveMeta();
+  update();
+}
+
+
+    function resetGroup(sourceTitles) {
+  for (const t of sourceTitles) {
+    if (META[t]) {
+      delete META[t].label;        // remove grouping
+      if (Object.keys(META[t]).length === 0) {
+        delete META[t];            // clean empty meta
+      }
+    }
+  }
+  saveMeta();
+  update();
+}
+
+
+    /* ================= RENDER ================= */
+    function renderKPIs(totals, groups) {
+      kpis.innerHTML = "";
+
+      const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+
+      for (const [label, h] of entries) {
+        const sources = [...(groups[label] || [])];
+        const color = getGroupColor(label, sources);
+
+        // show small hint of what originals are inside this group
+        const hint = sources.length <= 3
+          ? sources.join(", ")
+          : sources.slice(0, 3).join(", ") + ` (+${sources.length - 3})`;
+
+        // Renaming the KPI label applies to all source titles in that group.
+        // (So: change "def" group to "abc" merges correctly.)
+        kpis.innerHTML += `
+          <div class="kpi">
+            <button title="Hide this group"
+  onclick='hideGroup(${JSON.stringify(sources)})'>✕</button>
+
+<button title="Ungroup / reset"
+  onclick='resetGroup(${JSON.stringify(sources)})'
+  style="right:32px">↺</button>
+
+
+            <div class="title">${label}</div>
+            <div class="small" title="${sources.join("\n")}">${hint}</div>
+
+            <input value="${label}"
+  onblur='renameGroup(${JSON.stringify(sources)}, this.value)'
+  onkeydown="if(event.key==='Enter'){this.blur()}">
+
+
+            <input type="color" value="${color}"
+              oninput='recolorGroup(${JSON.stringify(sources)}, this.value)'>
+
+            <div class="value" style="color:${color}">${h.toFixed(1)}h</div>
+          </div>
+        `;
+      }
+    }
+
+    function renderPie(totals, groups) {
+      pie.innerHTML = "";
+      legend.innerHTML = "";
+
+      const sum = Object.values(totals).reduce((a, b) => a + b, 0) || 1;
+      let angle = 0;
+
+      const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+
+      for (const [label, h] of entries) {
+        const pct = h / sum;
+        const a0 = angle * 2 * Math.PI;
+        const a1 = (angle + pct) * 2 * Math.PI;
+        angle += pct;
+
+        const x0 = 50 + 40 * Math.cos(a0), y0 = 50 + 40 * Math.sin(a0);
+        const x1 = 50 + 40 * Math.cos(a1), y1 = 50 + 40 * Math.sin(a1);
+
+        const sources = [...(groups[label] || [])];
+        const color = getGroupColor(label, sources);
+
+        pie.innerHTML += `
+          <path d="M50 50 L${x0} ${y0} A40 40 0 ${pct > 0.5 ? 1 : 0} 1 ${x1} ${y1} Z"
+                fill="${color}"></path>
+        `;
+
+        legend.innerHTML += `
+          <div>
+            <span class="dot" style="background:${color}"></span>
+            <span>${label} — ${(pct * 100).toFixed(1)}%</span>
+          </div>
+        `;
+      }
+    }
+
+    function renderBars(totals, groups) {
+      bars.innerHTML = "";
+      const max = Math.max(...Object.values(totals), 1);
+
+      const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+
+      for (const [label, h] of entries) {
+        const sources = [...(groups[label] || [])];
+        const color = getGroupColor(label, sources);
+
+        bars.innerHTML += `
+          <div class="chart-row">
+            <div class="label">${label}</div>
+            <div class="bar">
+              <div class="seg" style="width:${(h / max) * 100}%;background:${color}"></div>
+            </div>
+            <div class="value">${h.toFixed(1)}h</div>
+          </div>
+        `;
+      }
+    }
+
+    function renderDaily(days, groups) {
+      daily.innerHTML = "";
+
+      const dayKeys = Object.keys(days).sort();
+      for (const d of dayKeys) {
+        const labels = Object.keys(days[d]);
+        const total = labels.reduce((s, l) => s + days[d][l], 0) || 1;
+
+        let segs = "";
+        for (const label of labels.sort((a, b) => days[d][b] - days[d][a])) {
+          const sources = [...(groups[label] || [])];
+          const color = getGroupColor(label, sources);
+
+          // make each day bar total 100% (instead of hours*8% which breaks)
+          const w = (days[d][label] / total) * 100;
+
+          segs += `<div class="seg" style="width:${w}%;background:${color}"></div>`;
+        }
+
+        daily.innerHTML += `
+          <div class="chart-row">
+            <div class="label">${d}</div>
+            <div class="bar">${segs}</div>
+          </div>
+        `;
+      }
+    }
+
+    /* ===== group operations ===== */
+    function hideGroup(sourceTitles) {
+      for (const t of sourceTitles) HIDDEN.add(t);
+      saveHidden();
+      update();
+    }
+
+    function renameGroup(sourceTitles, newLabel) {
+      for (const t of sourceTitles) {
+        META[t] = { ...(META[t] || {}), label: newLabel };
+      }
+      saveMeta();
+      // no update() here; we debounce via scheduleUpdate on input for main controls,
+      // but KPI input calls update() on blur; still, updating while typing feels nice:
+      scheduleUpdate();
+    }
+
+    function recolorGroup(sourceTitles, color) {
+      for (const t of sourceTitles) {
+        META[t] = { ...(META[t] || {}), color };
+      }
+      saveMeta();
+      scheduleUpdate();
+    }
+
+    /* ================= UPDATE ================= */
+    function update() {
+      if (!fromDate.value || !toDate.value) return;
+
+      const from = new Date(fromDate.value + "T00:00:00");
+      const to = new Date(toDate.value + "T23:59:59.999");
+      const search = searchInput.value.toLowerCase();
+
+      EVENTS = expandEvents(RAW_EVENTS, from, to);
+
+      const { totals, days, groups } = aggregate(EVENTS, from, to, search);
+
+      renderKPIs(totals, groups);
+      renderPie(totals, groups);
+      renderBars(totals, groups);
+      renderDaily(days, groups);
+    }
+
+    let updateTimer = null;
+    function scheduleUpdate() {
+      clearTimeout(updateTimer);
+      updateTimer = setTimeout(update, 150);
+    }
+
+    /* ================= EVENTS ================= */
+    fileInput.addEventListener("change", async e => {
+      RAW_EVENTS = parseICS(await e.target.files[0].text());
+
+      if (RAW_EVENTS.length) {
+        const ds = RAW_EVENTS.map(ev => ev.start).filter(Boolean);
+        fromDate.value = new Date(Math.min(...ds)).toISOString().slice(0, 10);
+        toDate.value = new Date(Math.max(...ds)).toISOString().slice(0, 10);
+      }
+
+      update();
+    });
+
+    searchInput.addEventListener("input", scheduleUpdate);
+    fromDate.addEventListener("change", scheduleUpdate);
+    toDate.addEventListener("change", scheduleUpdate);
+  </script>
+</body>
+
+</html>
